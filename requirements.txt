@@ -1,0 +1,10 @@
+fastapi
+uvicorn
+sqlalchemy
+aiomysql
+redis
+pydantic
+passlib[argon2]
+cryptography
+gunicorn
+#bcrypt

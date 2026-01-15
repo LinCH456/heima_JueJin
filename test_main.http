@@ -1,0 +1,77 @@
+# Test your FastAPI endpoints
+
+GET http://127.0.0.1:8000/
+Accept: application/json
+
+###
+
+GET http://127.0.0.1:8000/hello/吴
+Accept: application/json
+
+###用户注册
+POST http://127.0.0.1:8000/api/user/register
+Content-Type: application/json
+
+{
+  "username": "test2",
+  "password": "123456"
+}
+
+###用户登录
+POST http://127.0.0.1:8000/api/user/login
+Content-Type: application/json
+
+{
+  "username": "test1",
+  "password": "123456"
+}
+
+
+### 用户信息获取
+GET http://127.0.0.1:8000/api/user/info
+Content-Type: :application/json
+Authorization:3278e779-f490-45b5-b125-64dd9d7be372
+
+{
+  "username": "test1",
+  "password": "123456"
+}
+
+
+
+### 用户信息更新
+PUT http://127.0.0.1:8000/api/user/update
+Content-Type: application/json
+Authorization:3278e779-f490-45b5-b125-64dd9d7be372
+
+{
+  "bio": "新的简介信息"
+}
+
+
+###收藏状态查询
+GET http://127.0.0.1:8000/api/favorite/check?newsId=2
+Content-Type: application/json
+Authorization:17786c46-f6a1-4d75-9f08-94e9b8ae3fc8
+
+
+### 添加收藏
+POST http://127.0.0.1:8000/api/favorite/add
+Content-Type: application/json
+Authorization:27b24e92-0e7d-4be8-818d-3cab9f1a7cd1
+
+{
+  "newsId": 3
+}
+
+
+### 取消收藏
+DELETE http://127.0.0.1:8000/api/favorite/remove?newsId=1
+Content-Type: application/json
+Authorization:27b24e92-0e7d-4be8-818d-3cab9f1a7cd1
+
+
+### 获取收藏列表
+GET http://127.0.0.1:8000/api/favorite/list
+Content-Type: application/json
+Authorization:27b24e92-0e7d-4be8-818d-3cab9f1a7cd1

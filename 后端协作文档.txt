@@ -1,0 +1,786 @@
+# 后端项目协作文档
+
+## 一、项目概述
+
+本项目是一个基于 **FastAPI** 框架构建的**新闻资讯类后端服务**，采用异步 MySQL 数据库和 Redis 缓存，支持用户注册登录、新闻浏览、收藏管理等核心功能。项目遵循 RESTful API 设计规范，采用 JWT Token 方式进行用户认证，数据返回格式统一规范，便于前端对接。
+
+### 1.1 技术栈
+
+| 技术 | 用途 | 版本要求 |
+|------|------|----------|
+| Python | 编程语言 | 3.7+ |
+| FastAPI | Web 框架 | 最新版 |
+| SQLAlchemy (Async) | ORM 异步数据库操作 | 2.0+ |
+| MySQL (aiomysql) | 关系型数据库 | 5.7+ / 8.0+ |
+| Redis | 缓存层 | 5.0+ |
+| Pydantic | 数据验证与序列化 | 2.0+ |
+| Passlib | 密码加密 (bcrypt/argon2) | 最新版 |
+
+### 1.2 项目结构
+
+```
+heima_backend/
+├── main.py                 # 应用入口，路由注册
+├── requirements.txt        # 项目依赖
+├── models/                 # 数据库模型层
+│   ├── users.py           # 用户模型 (User, UserToken)
+│   ├── news.py            # 新闻模型 (Category, News)
+│   └── favorite.py        # 收藏模型 (Favorite)
+├── routers/               # API 路由层
+│   ├── users.py           # 用户相关接口
+│   ├── news.py            # 新闻相关接口
+│   └── favorite.py        # 收藏相关接口
+├── curd/                  # 数据库操作层
+│   ├── users.py           # 用户 CRUD 操作
+│   ├── news.py            # 新闻 CRUD 操作
+│   └── favorite.py        # 收藏 CRUD 操作
+├── schemas/               # Pydantic 数据模型
+│   ├── users.py           # 用户请求/响应模型
+│   └── news.py            # 新闻相关模型
+├── utils/                 # 工具模块
+│   ├── db_conf.py         # 数据库配置
+│   └── cache_conf.py      # 缓存配置
+└── cache/                 # 缓存相关代码
+```
+
+---
+
+## 二、数据库配置与连接
+
+### 2.1 数据库连接信息
+
+```python
+# 文件: utils/db_conf.py
+ASYNC_DATABASE_URL = "mysql+aiomysql://root:666666@localhost:3306/news_app"
+```
+
+| 配置项 | 值 |
+|--------|-----|
+| 数据库类型 | MySQL |
+| 连接方式 | 异步 (aiomysql) |
+| 数据库名 | news_app |
+| 默认端口 | 3306 |
+| 用户名 | root |
+| 密码 | 666666 |
+
+**前端对接注意事项**：后端 API 部署地址由环境变量决定，开发环境默认为 `http://localhost:8000`，生产环境需根据实际部署情况配置。建议前端使用代理或环境变量来管理 API 基础地址。
+
+### 2.2 连接池配置
+
+```python
+async_engine = create_async_engine(
+    ASYNC_DATABASE_URL,
+    echo=True,              # 输出 SQL 日志 (生产环境建议关闭)
+    pool_size=10,           # 保持的持久连接数
+    max_overflow=20         # 允许创建的额外连接数
+)
+```
+
+---
+
+## 三、数据模型详解
+
+### 3.1 用户模型 (User)
+
+| 字段名 | 类型 | 约束 | 说明 |
+|--------|------|------|------|
+| id | int | 主键、自增 | 用户唯一标识 |
+| username | string(50) | 唯一、非空 | 用户名 |
+| password | string(255) | 非空 | 加密后的密码 |
+| nickname | string(50) | 可空 | 昵称 |
+| avatar | string(255) | 可空 | 头像 URL |
+| gender | enum | 可空 | 性别 (male/female/unknown) |
+| bio | string(500) | 可空 | 个人简介 |
+| phone | string(20) | 唯一、可空 | 手机号 |
+| created_at | datetime | 默认当前时间 | 创建时间 |
+| updated_at | datetime | 自动更新 | 更新时间 |
+
+**默认头像**：`https://fastly.jsdelivr.net/npm/@vant/assets/cat.jpeg`  
+**默认性别**：`unknown`  
+**默认简介**：`这个人很懒，什么都没留下`
+
+### 3.2 用户令牌模型 (UserToken)
+
+| 字段名 | 类型 | 约束 | 说明 |
+|--------|------|------|------|
+| id | int | 主键、自增 | 令牌唯一标识 |
+| user_id | int | 外键关联 user.id | 所属用户 |
+| token | string(255) | 唯一、非空 | 令牌值 (UUID) |
+| expires_at | datetime | 非空 | 过期时间 |
+| created_at | datetime | 默认当前时间 | 创建时间 |
+
+**令牌有效期**：7 天
+
+### 3.3 新闻分类模型 (Category)
+
+| 字段名 | 类型 | 约束 | 说明 |
+|--------|------|------|------|
+| id | int | 主键、自增 | 分类 ID |
+| name | string(50) | 唯一、非空 | 分类名称 |
+| sort_order | int | 默认 0 | 排序顺序 |
+| created_at | datetime | 默认当前时间 | 创建时间 |
+| updated_at | datetime | 自动更新 | 更新时间 |
+
+### 3.4 新闻模型 (News)
+
+| 字段名 | 类型 | 约束 | 说明 |
+|--------|------|------|------|
+| id | int | 主键、自增 | 新闻 ID |
+| title | string(255) | 非空 | 新闻标题 |
+| description | string(500) | 可空 | 新闻简介 |
+| content | text | 非空 | 新闻内容 (HTML/Markdown) |
+| image | string(255) | 可空 | 封面图片 URL |
+| author | string(50) | 可空 | 作者 |
+| category_id | int | 外键非空 | 分类 ID |
+| views | int | 默认 0 | 浏览量 |
+| publish_time | datetime | 默认当前时间 | 发布时间 |
+| created_at | datetime | 默认当前时间 | 创建时间 |
+| updated_at | datetime | 自动更新 | 更新时间 |
+
+### 3.5 收藏模型 (Favorite)
+
+| 字段名 | 类型 | 约束 | 说明 |
+|--------|------|------|------|
+| id | int | 主键、自增 | 收藏 ID |
+| user_id | int | 外键非空 | 用户 ID |
+| news_id | int | 外键非空 | 新闻 ID |
+| created_at | datetime | 非空 | 收藏时间 |
+
+**联合唯一约束**：(user_id, news_id) — 同一用户对同一新闻只能收藏一次
+
+---
+
+## 四、API 接口文档
+
+### 4.1 通用规范
+
+#### 请求头要求
+
+| Header | 必填 | 说明 |
+|--------|------|------|
+| Content-Type | 是 | 值为 `application/json` |
+| Authorization | 部分接口 | 用户令牌，格式：`Bearer {token}` |
+
+#### 响应格式规范
+
+```json
+{
+  "code": 200,        // 状态码
+  "message": "success", // 状态消息
+  "data": { ... }     // 响应数据
+}
+```
+
+**HTTP 状态码说明**：
+
+| 状态码 | 说明 |
+|--------|------|
+| 200 | 成功 |
+| 400 | 请求参数错误 |
+| 401 | 未授权 / 令牌无效或过期 |
+| 404 | 资源不存在 |
+| 500 | 服务器内部错误 |
+
+---
+
+### 4.2 用户模块 (User)
+
+#### 4.2.1 用户注册
+
+**接口**：`POST /api/user/register`
+
+**请求参数**：
+
+| 参数名 | 类型 | 必填 | 说明 |
+|--------|------|------|------|
+| username | string | 是 | 用户名，50 字符内 |
+| password | string | 是 | 密码 |
+
+**请求示例**：
+
+```json
+{
+  "username": "zhangsan",
+  "password": "123456"
+}
+```
+
+**响应示例**：
+
+```json
+{
+  "code": 200,
+  "message": "注册成功",
+  "data": {
+    "token": "550e8400-e29b-41d4-a716-446655440000",
+    "userInfo": {
+      "id": 1,
+      "username": "zhangsan",
+      "bio": "这个人很懒，什么都没留下",
+      "avatar": "https://fastly.jsdelivr.net/npm/@vant/assets/cat.jpeg"
+    }
+  }
+}
+```
+
+**错误情况**：
+
+```json
+{
+  "detail": "用户名已存在"
+}
+```
+
+---
+
+#### 4.2.2 用户登录
+
+**接口**：`POST /api/user/login`
+
+**请求参数**：
+
+| 参数名 | 类型 | 必填 | 说明 |
+|--------|------|------|------|
+| username | string | 是 | 用户名 |
+| password | string | 是 | 密码 |
+
+**请求示例**：
+
+```json
+{
+  "username": "zhangsan",
+  "password": "123456"
+}
+```
+
+**响应示例**：
+
+```json
+{
+  "code": 200,
+  "message": "登录成功",
+  "data": {
+    "token": "550e8400-e29b-41d4-a716-446655440000",
+    "userInfo": {
+      "id": 1,
+      "username": "zhangsan",
+      "nickname": null,
+      "avatar": "https://fastly.jsdelivr.net/npm/@vant/assets/cat.jpeg",
+      "bio": "这个人很懒，什么都没留下"
+    }
+  }
+}
+```
+
+**错误情况**：
+
+```json
+{
+  "detail": "用户名或密码错误"
+}
+```
+
+---
+
+#### 4.2.3 获取用户信息
+
+**接口**：`GET /api/user/info`
+
+**请求头**：
+
+| Header | 必填 | 说明 |
+|--------|------|------|
+| Authorization | 是 | 用户令牌 |
+
+**响应示例**：
+
+```json
+{
+  "code": 200,
+  "message": "获取用户信息成功",
+  "data": {
+    "id": 1,
+    "username": "zhangsan",
+    "nickname": null,
+    "avatar": "https://fastly.jsdelivr.net/npm/@vant/assets/cat.jpeg",
+    "gender": "unknown",
+    "bio": "这个人很懒，什么都没留下"
+  }
+}
+```
+
+**错误情况**：
+
+```json
+{
+  "detail": "无效的认证令牌或令牌已过期"
+}
+```
+
+---
+
+#### 4.2.4 更新用户信息
+
+**接口**：`PUT /api/user/update`
+
+**请求头**：
+
+| Header | 必填 | 说明 |
+|--------|------|------|
+| Authorization | 是 | 用户令牌 |
+
+**请求参数**：
+
+| 参数名 | 类型 | 必填 | 说明 |
+|--------|------|------|------|
+| nickname | string | 否 | 昵称 |
+| avatar | string | 否 | 头像 URL |
+| gender | string | 否 | 性别 (male/female/unknown) |
+| bio | string | 否 | 个人简介 |
+| phone | string | 否 | 手机号 |
+
+**请求示例**：
+
+```json
+{
+  "nickname": "新昵称",
+  "avatar": "https://example.com/avatar.jpg",
+  "gender": "male",
+  "bio": "这是一个新的个人简介"
+}
+```
+
+**响应示例**：
+
+```json
+{
+  "code": 200,
+  "message": "更新成功",
+  "data": {
+    "id": 1,
+    "username": "zhangsan",
+    "nickname": "新昵称",
+    "avatar": "https://example.com/avatar.jpg",
+    "gender": "male",
+    "bio": "这是一个新的个人简介"
+  }
+}
+```
+
+---
+
+### 4.3 新闻模块 (News)
+
+#### 4.3.1 获取新闻分类列表
+
+**接口**：`GET /api/news/categories`
+
+**查询参数**：
+
+| 参数名 | 类型 | 默认值 | 说明 |
+|--------|------|--------|------|
+| skip | int | 0 | 跳过的记录数，用于分页 |
+| limit | int | 100 | 返回的记录数限制 |
+
+**响应示例**：
+
+```json
+{
+  "code": 200,
+  "message": "success",
+  "data": [
+    {
+      "id": 1,
+      "name": "科技",
+      "sort_order": 1,
+      "created_at": "2024-01-01T00:00:00",
+      "updated_at": "2024-01-01T00:00:00"
+    },
+    {
+      "id": 2,
+      "name": "娱乐",
+      "sort_order": 2,
+      "created_at": "2024-01-01T00:00:00",
+      "updated_at": "2024-01-01T00:00:00"
+    }
+  ]
+}
+```
+
+---
+
+#### 4.3.2 获取新闻列表
+
+**接口**：`GET /api/news/list`
+
+**查询参数**：
+
+| 参数名 | 类型 | 必填 | 说明 |
+|--------|------|------|------|
+| categoryId | int | 是 | 分类 ID |
+| page | int | 否，默认 1 | 页码，从 1 开始 |
+| pageSize | int | 否，默认 10，最大 100 | 每页数量 |
+
+**响应示例**：
+
+```json
+{
+  "code": 200,
+  "message": "success",
+  "data": {
+    "news_list": [
+      {
+        "id": 1,
+        "title": "新闻标题",
+        "description": "新闻简介",
+        "content": "新闻内容...",
+        "image": "https://example.com/image.jpg",
+        "author": "作者",
+        "category_id": 1,
+        "views": 100,
+        "publish_time": "2024-01-01T12:00:00",
+        "created_at": "2024-01-01T12:00:00",
+        "updated_at": "2024-01-01T12:00:00"
+      }
+    ],
+    "total_count": 50,
+    "has_more": true
+  }
+}
+```
+
+---
+
+#### 4.3.3 获取新闻详情
+
+**接口**：`GET /api/news/detail`
+
+**查询参数**：
+
+| 参数名 | 类型 | 必填 | 说明 |
+|--------|------|------|------|
+| id | int | 是 | 新闻 ID |
+
+**响应示例**：
+
+```json
+{
+  "code": 200,
+  "message": "success",
+  "data": {
+    "id": 1,
+    "title": "新闻标题",
+    "content": "新闻详细内容...",
+    "image": "https://example.com/image.jpg",
+    "author": "作者",
+    "publishTime": "2024-01-01T12:00:00",
+    "categoryId": 1,
+    "views": 101,
+    "relatedNews": [
+      {
+        "id": 2,
+        "title": "相关新闻标题",
+        "content": "...",
+        "image": "https://example.com/image2.jpg",
+        "author": "作者",
+        "publishTime": "2024-01-02T12:00:00",
+        "categoryId": 1,
+        "views": 50
+      }
+    ]
+  }
+}
+```
+
+**注意**：调用此接口会自动增加新闻浏览量。
+
+---
+
+### 4.4 收藏模块 (Favorite)
+
+#### 4.4.1 检查收藏状态
+
+**接口**：`GET /api/favorite/check`
+
+**请求头**：
+
+| Header | 必填 | 说明 |
+|--------|------|------|
+| Authorization | 是 | 用户令牌 |
+
+**查询参数**：
+
+| 参数名 | 类型 | 必填 | 说明 |
+|--------|------|------|------|
+| newsId | int | 是 | 新闻 ID |
+
+**响应示例**：
+
+```json
+{
+  "code": 200,
+  "message": "success",
+  "data": {
+    "is_favorite": true
+  }
+}
+```
+
+---
+
+#### 4.4.2 添加收藏
+
+**接口**：`POST /api/favorite/add`
+
+**请求头**：
+
+| Header | 必填 | 说明 |
+|--------|------|------|
+| Authorization | 是 | 用户令牌 |
+
+**请求参数**：
+
+| 参数名 | 类型 | 必填 | 说明 |
+|--------|------|------|------|
+| newsId | int | 是 | 新闻 ID |
+
+**请求示例**：
+
+```json
+{
+  "newsId": 1
+}
+```
+
+**响应示例**：
+
+```json
+{
+  "code": 200,
+  "message": "success",
+  "data": {
+    "id": 1,
+    "userId": 1,
+    "newsId": 1,
+    "createTime": "2024-01-01T12:00:00"
+  }
+}
+```
+
+---
+
+#### 4.4.3 取消收藏
+
+**接口**：`DELETE /api/favorite/remove`
+
+**请求头**：
+
+| Header | 必填 | 说明 |
+|--------|------|------|
+| Authorization | 是 | 用户令牌 |
+
+**查询参数**：
+
+| 参数名 | 类型 | 必填 | 说明 |
+|--------|------|------|------|
+| newsId | int | 是 | 新闻 ID |
+
+**响应示例**：
+
+```json
+{
+  "code": 200,
+  "message": "取消收藏成功",
+  "data": {}
+}
+```
+
+---
+
+#### 4.4.4 获取收藏列表
+
+**接口**：`GET /api/favorite/list`
+
+**请求头**：
+
+| Header | 必填 | 说明 |
+|--------|------|------|
+| Authorization | 是 | 用户令牌 |
+
+**查询参数**：
+
+| 参数名 | 类型 | 默认值 | 说明 |
+|--------|------|--------|------|
+| page | int | 1 | 页码，从 1 开始 |
+| pageSize | int | 10，最大 100 | 每页数量 |
+
+**响应示例**：
+
+```json
+{
+  "code": 200,
+  "message": "获取收藏新闻列表成功",
+  "data": {
+    "totalCount": 20,
+    "hasMore": true,
+    "list": [
+      {
+        "id": 1,
+        "title": "新闻标题",
+        "description": "新闻简介",
+        "image": "https://example.com/image.jpg",
+        "author": "作者",
+        "publishTime": "2024-01-01T12:00:00",
+        "categoryId": 1,
+        "views": 100,
+        "favoriteTime": "2024-01-02T12:00:00"
+      }
+    ]
+  }
+}
+```
+
+---
+
+## 五、前端对接指南
+
+### 5.1 认证流程
+
+1. **首次访问**：调用 `POST /api/user/register` 或 `POST /api/user/login` 获取 Token
+2. **保存 Token**：将返回的 `token` 存储到本地（如 localStorage 或 Vuex/Pinia）
+3. **后续请求**：在请求头中添加 `Authorization: Bearer {token}`
+4. **Token 过期**：收到 401 错误时，引导用户重新登录
+
+### 5.2 错误处理建议
+
+```javascript
+// 封装请求拦截器
+axios.interceptors.response.use(
+  response => response.data,
+  error => {
+    if (error.response?.status === 401) {
+      // 清除本地 Token，跳转登录页
+      localStorage.removeItem('token')
+      window.location.href = '/login'
+    }
+    return Promise.reject(error)
+  }
+)
+```
+
+### 5.3 常用工具函数
+
+```javascript
+// 请求工具封装示例
+const apiClient = {
+  get: (url, params) => axios.get(url, { params }),
+  post: (url, data) => axios.post(url, data),
+  delete: (url, params) => axios.delete(url, { params }),
+  put: (url, data) => axios.put(url, data)
+}
+
+// 带认证的请求
+const authApiClient = {
+  get: (url, params) => apiClient.get(url, params, {
+    headers: { Authorization: `Bearer ${getToken()}` }
+  })
+}
+```
+
+### 5.4 分页处理
+
+新闻列表和收藏列表均采用**游标分页**方式：
+
+```javascript
+// 获取新闻列表
+async function fetchNewsList(categoryId, page = 1, pageSize = 10) {
+  const res = await apiClient.get('/api/news/list', {
+    categoryId,
+    page,
+    pageSize
+  })
+  
+  if (res.code === 200) {
+    return {
+      list: res.data.news_list,
+      total: res.data.total_count,
+      hasMore: res.data.has_more
+    }
+  }
+}
+```
+
+### 5.5 收藏状态同步
+
+前端可以在进入新闻详情页时调用检查收藏状态接口，切换收藏状态后需要更新本地 UI 状态。
+
+---
+
+## 六、接口汇总表
+
+| 模块 | 方法 | 路径 | 认证 | 说明 |
+|------|------|------|------|------|
+| 用户 | POST | /api/user/register | 否 | 用户注册 |
+| 用户 | POST | /api/user/login | 否 | 用户登录 |
+| 用户 | GET | /api/user/info | 是 | 获取用户信息 |
+| 用户 | PUT | /api/user/update | 是 | 更新用户信息 |
+| 新闻 | GET | /api/news/categories | 否 | 获取分类列表 |
+| 新闻 | GET | /api/news/list | 否 | 获取新闻列表 |
+| 新闻 | GET | /api/news/detail | 否 | 获取新闻详情 |
+| 收藏 | GET | /api/favorite/check | 是 | 检查收藏状态 |
+| 收藏 | POST | /api/favorite/add | 是 | 添加收藏 |
+| 收藏 | DELETE | /api/favorite/remove | 是 | 取消收藏 |
+| 收藏 | GET | /api/favorite/list | 是 | 获取收藏列表 |
+
+---
+
+## 七、常见问题
+
+**Q1: Token 过期后如何处理？**  
+A: 后端会在 Token 过期前允许请求通过，过期后返回 401。前端收到 401 错误时，应清除本地 Token 并引导用户重新登录。
+
+**Q2: 是否支持跨域请求？**  
+A: 项目当前未配置 CORS 中件间，如需支持跨域，需要在 `main.py` 中添加 CORS 配置。建议前端通过同域代理或后端配置 CORS 解决跨域问题。
+
+**Q3: 新闻内容格式是什么？**  
+A: 新闻内容字段 `content` 存储原始文本或 HTML，前端可根据需求进行渲染。建议后端存储 HTML 格式以方便前端直接展示。
+
+**Q4: 如何获取所有分类的新闻？**  
+A: 将 `categoryId` 参数设置为 0 或不传即可获取所有分类的新闻（具体以接口实现为准）。
+
+**Q5: 收藏列表是否实时更新？**  
+A: 收藏列表在添加或取消收藏时会实时更新，建议前端在操作成功后手动刷新收藏列表。
+
+---
+
+## 八、启动与部署
+
+### 8.1 开发环境启动
+
+```bash
+# 安装依赖
+pip install -r requirements.txt
+
+# 启动服务 (热重载)
+uvicorn main:app --reload --host 0.0.0.0 --port 8000
+```
+
+### 8.2 生产环境启动
+
+```bash
+# 使用 gunicorn 启动
+gunicorn main:app -w 4 -k uvicorn.workers.UvicornWorker --bind 0.0.0.0:8000
+```
+
+### 8.3 数据库初始化
+
+```bash
+# 创建数据库
+CREATE DATABASE news_app CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+
+# 创建数据表 (通过 ORM 自动迁移或手动执行 SQL)
+```
+
+---
+
+本文档涵盖了后端项目的所有核心接口和数据模型，前端开发人员可根据此文档快速进行接口对接。如有问题或需要补充说明，请联系后端开发团队。
